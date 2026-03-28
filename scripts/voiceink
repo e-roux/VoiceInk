@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+#
+# voiceink – Command-line interface for VoiceInk.app
+#
+# Commands:
+#   toggle              Start or stop voice recording
+#   dismiss             Cancel and dismiss the recorder
+#   transcribe <file>   Transcribe an audio file; print transcript to stdout
+#   last                Print the most recent transcription to stdout
+#   status              Check whether VoiceInk.app is running
+#
+# Setup (run once):
+#   ln -sf "$(pwd)/scripts/voiceink" /usr/local/bin/voiceink
+#
+set -euo pipefail
+
+APP_NAME="VoiceInk"
+TRANSCRIBE_TIMEOUT=120   # seconds to wait for transcription
+
+# ── helpers ────────────────────────────────────────────────────────────────────
+
+usage() {
+    cat >&2 <<EOF
+Usage: voiceink <command> [options]
+
+Commands:
+  toggle              Start or stop voice recording
+  dismiss             Cancel and dismiss the recorder
+  transcribe <file>   Transcribe an audio file and print the text
+  last                Print the most recent transcription
+  status              Check if VoiceInk.app is running
+  help                Show this message
+EOF
+    exit 0
+}
+
+die() { printf 'voiceink: %s\n' "$*" >&2; exit 1; }
+
+# Percent-encode a string for use as a URL query-parameter value.
+urlencode() {
+    local str="$1" out="" i c h
+    for (( i = 0; i < ${#str}; i++ )); do
+        c="${str:i:1}"
+        case "$c" in
+            [-_.~a-zA-Z0-9]) out+="$c" ;;
+            *) printf -v h '%%%02X' "'$c"; out+="$h" ;;
+        esac
+    done
+    printf '%s' "$out"
+}
+
+ensure_running() {
+    if ! pgrep -xq "$APP_NAME" 2>/dev/null; then
+        printf 'voiceink: Starting %s.app…\n' "$APP_NAME" >&2
+        open -a "$APP_NAME" || die "Could not launch ${APP_NAME}.app"
+        sleep 2
+    fi
+}
+
+# Poll until file is non-empty or timeout expires (0.5 s intervals).
+wait_for_output() {
+    local file="$1" timeout="${2:-$TRANSCRIBE_TIMEOUT}" i=0 max
+    max=$(( timeout * 2 ))
+    while (( i < max )); do
+        [[ -s "$file" ]] && return 0
+        sleep 0.5
+        (( i++ )) || true
+    done
+    return 1
+}
+
+open_url() { open "$1"; }
+
+# ── commands ───────────────────────────────────────────────────────────────────
+
+cmd_toggle() {
+    ensure_running
+    open_url "voiceink://toggle"
+}
+
+cmd_dismiss() {
+    ensure_running
+    open_url "voiceink://dismiss"
+}
+
+cmd_transcribe() {
+    [[ $# -ge 1 ]] || die "Usage: voiceink transcribe <audio-file>"
+    local file="$1"
+    [[ -f "$file" ]] || die "File not found: $file"
+    # Resolve to absolute path
+    file="$(cd "$(dirname "$file")" && pwd)/$(basename "$file")"
+
+    ensure_running
+
+    local outfile
+    outfile="$(mktemp /tmp/voiceink-XXXXXX)"
+    rm "$outfile"   # delete so we can detect when the app creates it
+    trap 'rm -f "$outfile"' EXIT
+
+    local enc_file enc_out
+    enc_file="$(urlencode "$file")"
+    enc_out="$(urlencode "$outfile")"
+
+    printf 'voiceink: Transcribing %s…\n' "$(basename "$file")" >&2
+    open_url "voiceink://transcribe?file=${enc_file}&output=${enc_out}"
+
+    if wait_for_output "$outfile" "$TRANSCRIBE_TIMEOUT"; then
+        cat "$outfile"
+    else
+        die "Timed out after ${TRANSCRIBE_TIMEOUT}s. Is a model loaded in VoiceInk?"
+    fi
+}
+
+cmd_last() {
+    ensure_running
+
+    local outfile
+    outfile="$(mktemp /tmp/voiceink-XXXXXX)"
+    rm "$outfile"
+    trap 'rm -f "$outfile"' EXIT
+
+    local enc_out
+    enc_out="$(urlencode "$outfile")"
+
+    open_url "voiceink://last?output=${enc_out}"
+
+    if wait_for_output "$outfile" 5; then
+        cat "$outfile"
+    else
+        die "No transcription history found. Record something first."
+    fi
+}
+
+cmd_status() {
+    if pgrep -xq "$APP_NAME" 2>/dev/null; then
+        echo "VoiceInk is running"
+    else
+        echo "VoiceInk is not running"
+    fi
+}
+
+# ── main ───────────────────────────────────────────────────────────────────────
+
+[[ $# -ge 1 ]] || usage
+
+case "$1" in
+    toggle)     shift; cmd_toggle    ;;
+    dismiss)    shift; cmd_dismiss   ;;
+    transcribe) shift; cmd_transcribe "$@" ;;
+    last)       shift; cmd_last      ;;
+    status)     shift; cmd_status    ;;
+    help|-h|--help) usage ;;
+    *) die "Unknown command: $1. Run 'voiceink help' for usage." ;;
+esac
