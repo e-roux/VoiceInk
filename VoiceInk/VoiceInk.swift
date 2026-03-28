@@ -328,6 +328,12 @@ struct VoiceInkApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 950, height: 730)
         .windowResizability(.contentSize)
+        .onOpenURL { url in
+            guard url.scheme == "voiceink" else { return }
+            Task { @MainActor in
+                CLIHandler.shared.handle(url: url, engine: engine, modelContext: container.mainContext)
+            }
+        }
         .commands {
             CommandGroup(replacing: .newItem) { }
 
